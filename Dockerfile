@@ -14,15 +14,13 @@
 # nothing else is needed.
 FROM rust:1.99-slim-bookworm AS builder
 
-ARG TARGETARCH=amd64
-
 RUN apt-get update \
     && apt-get install -y --no-install-recommends musl-tools \
     && rm -rf /var/lib/apt/lists/* \
-    && case "${TARGETARCH}" in \
-         amd64) triple=x86_64-unknown-linux-musl ;; \
-         arm64) triple=aarch64-unknown-linux-musl ;; \
-         *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    && case "$(uname -m)" in \
+         x86_64) triple=x86_64-unknown-linux-musl ;; \
+         aarch64) triple=aarch64-unknown-linux-musl ;; \
+         *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
        esac \
     && rustup target add "${triple}" \
     && printf '%s' "${triple}" > /target-triple
@@ -37,7 +35,7 @@ COPY rust-node ./rust-node
 # `--locked` guarantees that the dependency versions from Cargo.lock are used,
 # so the image is reproducible. The release profile (fat LTO, one codegen unit,
 # stripped symbols) is inherited from the workspace Cargo.toml.
-RUN cargo build --release --locked --target "$(cat /target-triple)" -p rust-node \
+RUN cargo build --release --locked --target "$(cat /target-triple)" -p rust-node --bin rust-node \
     && mkdir -p /build/out \
     && cp "target/$(cat /target-triple)/release/rust-node" /build/out/rust-node
 
