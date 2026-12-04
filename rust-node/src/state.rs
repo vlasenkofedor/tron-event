@@ -39,6 +39,8 @@ mod tests {
         assert_eq!(TransactionStatus::Mempool.as_str(), "PENDING_MEMPOOL");
         assert_eq!(TransactionStatus::Mined.as_str(), "MINED");
         assert_eq!(TransactionStatus::Solid.as_str(), "SOLID");
+        assert_eq!(TransactionStatus::Failed.as_str(), "FAILED");
+        assert_eq!(TransactionStatus::Orphaned.as_str(), "ORPHANED");
     }
 
     #[test]
@@ -52,7 +54,7 @@ mod tests {
     #[test]
     fn notify_subscribers_delivers_once_for_repeated_addresses() {
         let state = NodeState::for_test();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let addr = format!("41{}", "a".repeat(40));
         state.add_subscriber(1, addr.clone(), tx);
 
@@ -158,7 +160,7 @@ pub struct NodeState {
     pub last_seq_head_move_time: AtomicU64, 
 
     session_counter: AtomicU64,
-    pub subscribers: DashMap<String, Vec<(u64, mpsc::Sender<crate::api::api_proto::TransactionEvent>)>>,
+    pub subscribers: DashMap<String, Vec<(u64, mpsc::UnboundedSender<crate::api::api_proto::TransactionEvent>)>>,
     pub tracked_txs: DashMap<String, TrackedTx>,
 
     pub pending_gaps: Mutex<HashSet<u64>>,
@@ -184,7 +186,7 @@ pub struct NodeState {
 
 /// Lifecycle status of a tracked transaction.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum TransactionStatus {
     /// Transaction seen in the mempool but not yet mined.
     #[serde(rename = "PENDING_MEMPOOL")]
@@ -192,9 +194,15 @@ pub enum TransactionStatus {
     /// Transaction has been included in a block.
     #[serde(rename = "MINED")]
     Mined,
-    /// Transaction has reached finality (19+ blocks deep).
+    /// Transaction has reached finality (verified via Solidity API or local solid depth).
     #[serde(rename = "SOLID")]
     Solid,
+    /// Transaction was included in a finalized block but execution failed (REVERT, OUT_OF_ENERGY, etc.).
+    #[serde(rename = "FAILED")]
+    Failed,
+    /// Transaction was dropped by a chain reorganization before reaching finality.
+    #[serde(rename = "ORPHANED")]
+    Orphaned,
 }
 
 impl TransactionStatus {
@@ -203,6 +211,8 @@ impl TransactionStatus {
             Self::Mempool => "PENDING_MEMPOOL",
             Self::Mined => "MINED",
             Self::Solid => "SOLID",
+            Self::Failed => "FAILED",
+            Self::Orphaned => "ORPHANED",
         }
     }
 }
@@ -609,7 +619,7 @@ impl NodeState {
                 ancestor_index = Some(idx);
                 break;
             }
-            if block.number <= num {
+            if block.number + 1 < num {
                 break;
             }
         }
@@ -712,8 +722,8 @@ impl NodeState {
     }
 
     pub fn next_session_id(&self) -> u64 { self.session_counter.fetch_add(1, Ordering::SeqCst) }
-    pub fn add_subscriber(&self, session_id: u64, hex_addr: String, tx: mpsc::Sender<crate::api::api_proto::TransactionEvent>) {
-        self.subscribers.entry(hex_addr).or_insert_with(Vec::new).push((session_id, tx));
+    pub fn add_subscriber(&self, session_id: u64, hex_addr: String, tx: mpsc::UnboundedSender<crate::api::api_proto::TransactionEvent>) {
+        self.subscribers.entry(hex_addr).or_default().push((session_id, tx));
     }
     pub fn remove_subscriber(&self, session_id: u64, hex_addr: &str) {
         if let Some(mut subs) = self.subscribers.get_mut(hex_addr) {
@@ -742,15 +752,7 @@ impl NodeState {
             if let Some(mut subs) = self.subscribers.get_mut(*addr) {
                 if !subs.is_empty() {
                     found = true;
-                    let before = subs.len();
-                    subs.retain(|(_, s)| s.try_send(event.clone()).is_ok());
-                    let after = subs.len();
-                    if before != after {
-                        tracing::warn!(
-                            "[SUBS] Channel full for '{}': dropped {} subscriber(s)",
-                            addr, before - after
-                        );
-                    }
+                    subs.retain(|(_, s)| s.send(event.clone()).is_ok());
                     self.stats_notified.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             } else if self.subscribers.is_empty() {

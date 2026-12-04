@@ -48,8 +48,9 @@ async fn main() {
     // 5. Start Transaction Status Worker (confirmation / finality)
     let state_status = node_state.clone();
     let solid_depth = cfg.solid_depth;
+    let node_grpc_url = cfg.node_grpc_url.clone();
     tokio::spawn(async move {
-        p2p::status_worker::start_status_worker(state_status, solid_depth).await;
+        p2p::status_worker::start_status_worker(state_status, solid_depth, node_grpc_url).await;
     });
 
     // 6. Start P2P Inbound Listener (passive — let peers connect to us)

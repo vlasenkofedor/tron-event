@@ -505,14 +505,13 @@ pub async fn handle_block(
     }
 
     for tx in block.transactions {
-        let tid = protocol_transaction_id(&tx);
-        if state.is_new_tx(&tid) {
-            let s_p = state.clone();
-            tokio::spawn(async move {
-                let _permit = s_p.parsing_semaphore.acquire().await;
-                tx_processor::process_transaction(&tx, "confirmed", &s_p, Some(block_num as u64));
-            });
-        }
+        // Always process confirmed transactions in non-duplicate blocks so transactions
+        // previously seen in mempool transition from PENDING_MEMPOOL to MINED.
+        let s_p = state.clone();
+        tokio::spawn(async move {
+            let _permit = s_p.parsing_semaphore.acquire().await;
+            tx_processor::process_transaction(&tx, "confirmed", &s_p, Some(block_num as u64));
+        });
     }
     Ok(())
 }

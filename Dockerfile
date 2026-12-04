@@ -42,6 +42,13 @@ RUN cargo build --release --locked --target "$(cat /target-triple)" -p rust-node
     && cp "target/$(cat /target-triple)/release/rust-node" /build/out/rust-node
 
 # ---------------------------------------------------------------------------
+# Regression test stage (`docker build --target test .`)
+# ---------------------------------------------------------------------------
+FROM builder AS test
+
+RUN cargo test --workspace --locked
+
+# ---------------------------------------------------------------------------
 # Runtime stage
 # ---------------------------------------------------------------------------
 # `scratch` is an empty filesystem: the final image is the static binary plus

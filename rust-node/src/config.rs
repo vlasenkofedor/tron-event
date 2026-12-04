@@ -9,6 +9,10 @@ pub struct Config {
     pub node_id: Vec<u8>,
     pub external_ip: String,
     pub grpc_listen_addr: String,
+    /// Optional upstream Tron gRPC endpoint (`host:port`) enabling `WalletSolidity`
+    /// finality verification and smart-contract internal transfer scanning.
+    /// When unset (`None`), finality is derived locally using `solid_depth`.
+    pub node_grpc_url: Option<String>,
     /// Blocks that must be built on top of a transaction before it is
     /// reported as `SOLID`. Configurable with `--solid-depth`.
     pub solid_depth: u64,
@@ -103,6 +107,10 @@ impl Config {
 
         let external_ip = env::var("EXTERNAL_IP").unwrap_or_else(|_| "127.0.0.1".to_string());
         let grpc_listen_addr = env::var("GRPC_LISTEN_ADDR").unwrap_or_else(|_| "0.0.0.0:50051".to_string());
+        let node_grpc_url = env::var("NODE_GRPC_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         Config {
             network,
@@ -111,6 +119,7 @@ impl Config {
             node_id,
             external_ip,
             grpc_listen_addr,
+            node_grpc_url,
             solid_depth,
         }
     }
