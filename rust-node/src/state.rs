@@ -1,16 +1,16 @@
 use dashmap::DashMap;
 use lru::LruCache;
+use std::collections::{HashSet, VecDeque};
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, Semaphore};
 use tracing::info;
-use std::collections::{VecDeque, HashSet};
 
 use crate::protocol;
 
 const STATE_FILE: &str = "height.txt";
-const CHAIN_HISTORY_LIMIT: usize = 100; 
+const CHAIN_HISTORY_LIMIT: usize = 100;
 pub const GENESIS_HASH: &str = "00000000000000001ebf88508a03865c71d452e25f4d51194196a1d22b6653dc";
 
 #[derive(Debug, Clone)]
@@ -22,7 +22,10 @@ pub struct BlockInfo {
 
 pub enum BlockUpdateResult {
     Success,
-    GapDetected { missing_count: u64, last_good_hash: String },
+    GapDetected {
+        missing_count: u64,
+        last_good_hash: String,
+    },
     Duplicate,
 }
 
@@ -37,10 +40,16 @@ pub struct NodeState {
     pub tx_broadcast: tokio::sync::broadcast::Sender<protocol::protocol::Transaction>,
     pub sync_commands: tokio::sync::broadcast::Sender<protocol::protocol::BlockInventory>,
     pub last_sync_request_time: AtomicU64,
-    pub last_seq_head_move_time: AtomicU64, 
+    pub last_seq_head_move_time: AtomicU64,
 
     session_counter: AtomicU64,
-    pub subscribers: DashMap<String, Vec<(u64, mpsc::Sender<crate::api::api_proto::TransactionEvent>)>>,
+    pub subscribers: DashMap<
+        String,
+        Vec<(
+            u64,
+            mpsc::UnboundedSender<crate::api::api_proto::TransactionEvent>,
+        )>,
+    >,
     pub tracked_txs: DashMap<String, TrackedTx>,
 
     pub pending_gaps: Mutex<HashSet<u64>>,
@@ -52,11 +61,18 @@ pub struct NodeState {
     pub stats_usdt: AtomicU64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum TransactionStatus {
-    #[serde(rename = "PENDING_MEMPOOL")] Mempool,
-    #[serde(rename = "MINED")] Mined,
-    #[serde(rename = "SOLID")] Solid,
+    #[serde(rename = "PENDING_MEMPOOL")]
+    Mempool,
+    #[serde(rename = "MINED")]
+    Mined,
+    #[serde(rename = "SOLID")]
+    Solid,
+    #[serde(rename = "FAILED")]
+    Failed,
+    #[serde(rename = "ORPHANED")]
+    Orphaned,
 }
 
 impl TransactionStatus {
@@ -65,6 +81,8 @@ impl TransactionStatus {
             Self::Mempool => "PENDING_MEMPOOL",
             Self::Mined => "MINED",
             Self::Solid => "SOLID",
+            Self::Failed => "FAILED",
+            Self::Orphaned => "ORPHANED",
         }
     }
 }
@@ -89,8 +107,16 @@ impl NodeState {
                 if parts.len() >= 2 {
                     let num = parts[0].parse::<u64>().unwrap_or(0);
                     let hash = parts[1].to_string();
-                    let parent = if parts.len() >= 3 { parts[2].to_string() } else { "0".repeat(64) };
-                    chain.push_back(BlockInfo { number: num, hash, parent_hash: parent });
+                    let parent = if parts.len() >= 3 {
+                        parts[2].to_string()
+                    } else {
+                        "0".repeat(64)
+                    };
+                    chain.push_back(BlockInfo {
+                        number: num,
+                        hash,
+                        parent_hash: parent,
+                    });
                 }
             }
         }
@@ -98,12 +124,22 @@ impl NodeState {
         if chain.is_empty() {
             let height = crate::config::DEFAULT_BLOCK_NUM;
             let hash = crate::config::DEFAULT_BLOCK_HASH.to_string();
-            chain.push_back(BlockInfo { number: height, hash: hash.clone(), parent_hash: "0".repeat(64) });
-            let _ = std::fs::write(STATE_FILE, format!("{}:{}:{}", height, hash, "0".repeat(64)));
+            chain.push_back(BlockInfo {
+                number: height,
+                hash: hash.clone(),
+                parent_hash: "0".repeat(64),
+            });
+            let _ = std::fs::write(
+                STATE_FILE,
+                format!("{}:{}:{}", height, hash, "0".repeat(64)),
+            );
         }
 
         let tip_num = chain.back().map(|b| b.number).unwrap_or(0);
-        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
 
         Self {
             block_chain: Mutex::new(chain),
@@ -129,7 +165,11 @@ impl NodeState {
 
     pub fn last_block(&self) -> (u64, String) {
         let chain = self.block_chain.lock().unwrap();
-        if let Some(tip) = chain.back() { (tip.number, tip.hash.clone()) } else { (0, "0".repeat(64)) }
+        if let Some(tip) = chain.back() {
+            (tip.number, tip.hash.clone())
+        } else {
+            (0, "0".repeat(64))
+        }
     }
 
     pub fn get_locators(&self, _count_hint: usize) -> Vec<(u64, String)> {
@@ -142,14 +182,18 @@ impl NodeState {
             let mut i = 0;
             while i < chain.len() {
                 let b = &chain[i];
-                if b.number != 0 { locators.push((b.number, b.hash.clone())); }
+                if b.number != 0 {
+                    locators.push((b.number, b.hash.clone()));
+                }
                 i += step;
-                step *= 2; 
+                step *= 2;
             }
             for j in (chain.len().saturating_sub(5))..chain.len() {
                 let b = &chain[j];
                 let entry = (b.number, b.hash.clone());
-                if !locators.contains(&entry) { locators.push(entry); }
+                if !locators.contains(&entry) {
+                    locators.push(entry);
+                }
             }
         }
         locators.sort_by_key(|(n, _)| *n);
@@ -159,11 +203,18 @@ impl NodeState {
 
     pub fn get_gap_locators(&self) -> Option<Vec<(u64, String)>> {
         let gaps = self.pending_gaps.lock().unwrap();
-        if gaps.is_empty() { return None; }
+        if gaps.is_empty() {
+            return None;
+        }
         Some(self.get_locators(10))
     }
 
-    pub fn update_block(&self, num: u64, hash_bytes: &[u8], parent_hash_bytes: &[u8]) -> BlockUpdateResult {
+    pub fn update_block(
+        &self,
+        num: u64,
+        hash_bytes: &[u8],
+        parent_hash_bytes: &[u8],
+    ) -> BlockUpdateResult {
         let hash_hex = hex::encode(hash_bytes);
         let parent_hex = hex::encode(parent_hash_bytes);
         let mut persistence_content: Option<String> = None;
@@ -179,36 +230,66 @@ impl NodeState {
 
             if let Some(tip) = chain.back() {
                 if num == tip.number + 1 && parent_hex == tip.hash {
-                    chain.push_back(BlockInfo { number: num, hash: hash_hex.clone(), parent_hash: parent_hex });
-                    while chain.len() > CHAIN_HISTORY_LIMIT { chain.pop_front(); }
+                    chain.push_back(BlockInfo {
+                        number: num,
+                        hash: hash_hex.clone(),
+                        parent_hash: parent_hex,
+                    });
+                    while chain.len() > CHAIN_HISTORY_LIMIT {
+                        chain.pop_front();
+                    }
                     let mut content = String::new();
-                    for b in chain.iter() { content.push_str(&format!("{}:{}:{}\n", b.number, b.hash, b.parent_hash)); }
+                    for b in chain.iter() {
+                        content.push_str(&format!("{}:{}:{}\n", b.number, b.hash, b.parent_hash));
+                    }
                     persistence_content = Some(content);
-                    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_millis() as u64;
                     self.last_seq_head_move_time.store(now_ms, Ordering::SeqCst);
+                } else if chain.iter().any(|b| b.hash == hash_hex) {
+                    return BlockUpdateResult::Duplicate;
+                } else if let Some(ancestor_idx) = chain.iter().rposition(|b| b.hash == parent_hex)
+                {
+                    // Re-org / short fork: rollback to common ancestor if the new branch is at least as long
+                    if num >= tip.number {
+                        let rolled_back = chain.len() - (ancestor_idx + 1);
+                        chain.truncate(ancestor_idx + 1);
+                        chain.push_back(BlockInfo {
+                            number: num,
+                            hash: hash_hex.clone(),
+                            parent_hash: parent_hex,
+                        });
+                        while chain.len() > CHAIN_HISTORY_LIMIT {
+                            chain.pop_front();
+                        }
+                        let mut content = String::new();
+                        for b in chain.iter() {
+                            content
+                                .push_str(&format!("{}:{}:{}\n", b.number, b.hash, b.parent_hash));
+                        }
+                        persistence_content = Some(content);
+                        let now_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap()
+                            .as_millis() as u64;
+                        self.last_seq_head_move_time.store(now_ms, Ordering::SeqCst);
+                        tracing::warn!("[CHAIN] Re-org detected: rolled back {} block(s) to #{} and switched tip to #{}", rolled_back, chain[ancestor_idx].number, num);
+                    }
                 } else if num > tip.number + 1 {
                     let missing_count = num - tip.number - 1;
                     let to_add = std::cmp::min(missing_count, 2000);
-                    for g_num in (num.saturating_sub(to_add))..num { gaps.insert(g_num); }
-                    result = BlockUpdateResult::GapDetected { missing_count, last_good_hash: tip.hash.clone() };
-                } else if num == tip.number {
-                    if hash_hex == tip.hash { return BlockUpdateResult::Duplicate; }
-                } else {
-                    if num == tip.number + 1 && parent_hex == tip.hash {
-                         chain.push_back(BlockInfo { number: num, hash: hash_hex.clone(), parent_hash: parent_hex });
-                         while chain.len() > CHAIN_HISTORY_LIMIT { chain.pop_front(); }
-                         let mut content = String::new();
-                         for b in chain.iter() { content.push_str(&format!("{}:{}:{}\n", b.number, b.hash, b.parent_hash)); }
-                         persistence_content = Some(content);
-                         let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-                         self.last_seq_head_move_time.store(now_ms, Ordering::SeqCst);
-                         info!("[CHAIN] Gap filled: {}", num);
-                    } else {
-                        if chain.iter().any(|b| b.hash == hash_hex) { return BlockUpdateResult::Duplicate; }
+                    for g_num in (num.saturating_sub(to_add))..num {
+                        gaps.insert(g_num);
                     }
+                    result = BlockUpdateResult::GapDetected {
+                        missing_count,
+                        last_good_hash: tip.hash.clone(),
+                    };
                 }
             }
-        } 
+        }
 
         if let Some(content) = persistence_content {
             let _ = std::fs::write(STATE_FILE, content);
@@ -218,16 +299,32 @@ impl NodeState {
     }
 
     pub fn is_new_tx(&self, txid: &[u8]) -> bool {
-        if txid.len() != 32 { return true; }
-        let mut key = [0u8; 32]; key.copy_from_slice(&txid[..32]);
+        if txid.len() != 32 {
+            return true;
+        }
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&txid[..32]);
         let mut cache = self.seen_txids.lock().unwrap();
-        if cache.contains(&key) { return false; }
-        cache.put(key, ()); true
+        if cache.contains(&key) {
+            return false;
+        }
+        cache.put(key, ());
+        true
     }
 
-    pub fn next_session_id(&self) -> u64 { self.session_counter.fetch_add(1, Ordering::SeqCst) }
-    pub fn add_subscriber(&self, session_id: u64, hex_addr: String, tx: mpsc::Sender<crate::api::api_proto::TransactionEvent>) {
-        self.subscribers.entry(hex_addr).or_insert_with(Vec::new).push((session_id, tx));
+    pub fn next_session_id(&self) -> u64 {
+        self.session_counter.fetch_add(1, Ordering::SeqCst)
+    }
+    pub fn add_subscriber(
+        &self,
+        session_id: u64,
+        hex_addr: String,
+        tx: mpsc::UnboundedSender<crate::api::api_proto::TransactionEvent>,
+    ) {
+        self.subscribers
+            .entry(hex_addr)
+            .or_default()
+            .push((session_id, tx));
     }
     pub fn remove_subscriber(&self, session_id: u64, hex_addr: &str) {
         if let Some(mut subs) = self.subscribers.get_mut(hex_addr) {
@@ -235,20 +332,27 @@ impl NodeState {
         }
     }
     pub fn cleanup_session(&self, session_id: u64) {
-        for mut entry in self.subscribers.iter_mut() { entry.value_mut().retain(|(sid, _)| *sid != session_id); }
+        for mut entry in self.subscribers.iter_mut() {
+            entry.value_mut().retain(|(sid, _)| *sid != session_id);
+        }
         self.subscribers.retain(|_, v| !v.is_empty());
     }
     pub fn prune_tracked_txs(&self, max_age: std::time::Duration) {
         let now = std::time::Instant::now();
-        self.tracked_txs.retain(|_, tx| now.duration_since(tx.first_seen) < max_age);
+        self.tracked_txs
+            .retain(|_, tx| now.duration_since(tx.first_seen) < max_age);
     }
-    pub fn notify_subscribers(&self, addrs: &[&str], event: crate::api::api_proto::TransactionEvent) -> bool {
+    pub fn notify_subscribers(
+        &self,
+        addrs: &[&str],
+        event: crate::api::api_proto::TransactionEvent,
+    ) -> bool {
         let mut found = false;
         for addr in addrs {
             if let Some(mut subs) = self.subscribers.get_mut(*addr) {
                 if !subs.is_empty() {
                     found = true;
-                    subs.retain(|(_, s)| s.try_send(event.clone()).is_ok());
+                    subs.retain(|(_, s)| s.send(event.clone()).is_ok());
                 }
             }
         }

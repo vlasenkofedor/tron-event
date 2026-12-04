@@ -1,6 +1,7 @@
 // This module exposes all the generated types for the Tron network and LibP2P.
 // Due to how tonic-build organizes files by package name, we must match
 // the module structure expected by the generated recursive imports.
+#![allow(clippy::all)]
 
 #[allow(dead_code)]
 pub mod protocol {
@@ -23,6 +24,6 @@ pub mod api {
 #[allow(dead_code)]
 pub mod google {
     pub mod api {
-         include!(concat!(env!("OUT_DIR"), "/google.api.rs"));
+        include!(concat!(env!("OUT_DIR"), "/google.api.rs"));
     }
 }

@@ -1,17 +1,17 @@
 # Tron Node API Documentation
 
-This document describes the gRPC API and JSON event structures for the Tron Transaction Monitoring Node.
+This document describes the gRPC API, address normalization, event types, and finality lifecycle for the Tron Transaction Monitoring Node.
 
 ## Overview
 
-The node monitors the Tron P2P network in real-time, extracts TRC20 transfers and other contracts, and pushes them to subscribers via a gRPC bidirectional stream.
+The node monitors the Tron P2P network in real-time for low-latency mempool/block ingestion and verifies finality and internal smart-contract transfers via Tron's **Solidity API** (`WalletSolidity`), pushing JSON events to subscribers over a gRPC bidirectional stream backed by an **unbounded per-session channel** (no burst drops).
 
 ## gRPC Service
 
 **Service**: `api.NodeApi`  
 **Method**: `Subscribe` (Bidirectional Stream)
 
-### Request (SubscriptionAction)
+### Request (`SubscriptionAction`)
 ```protobuf
 message SubscriptionAction {
   enum Action {
@@ -19,11 +19,16 @@ message SubscriptionAction {
     REMOVE = 1;
   }
   Action action = 1;
-  repeated string addresses = 2; // Hex or Base58 (e.g. TR7NH...)
+  repeated string addresses = 2; // Base58 (T...), 42-char hex (41...), 40-char hex, or 0x-prefixed hex
 }
 ```
 
-### Response (TransactionEvent)
+#### Address Normalization
+- `T...` (Base58): preserved as-is.
+- `41...` (42 hex chars): normalized to lowercase.
+- `0x...` (42 chars) or 40 hex chars (EVM format): `0x` stripped, `41` prefix added, normalized to lowercase.
+
+### Response (`TransactionEvent`)
 ```protobuf
 message TransactionEvent {
   string transaction_json = 1;
@@ -32,46 +37,45 @@ message TransactionEvent {
 
 ## JSON Event Schema
 
-Every event is a JSON object. There are two main types of updates defined by `update_type`.
+### 1. Transaction Detection Events
+Sent immediately when a transaction is detected in P2P mempool (`PENDING_MEMPOOL`), included in a P2P block (`MINED`), or extracted from a finalized block via `WalletSolidity::GetTransactionInfoByBlockNum` (`SOLID`).
 
-### 1. New Transaction (`NEW_TRANSACTION`)
-Sent immediately when a transaction is detected in a block (`MINED`) or in the mempool (`PENDING_MEMPOOL`).
-
-**Fields**:
+**Common Fields**:
 - `txid`: Full transaction hash (hex).
-- `type`: Contract type (e.g., `TRC20_TRANSFER`, `TRX_TRANSFER`).
-- `status`: Current status (`MINED` or `PENDING_MEMPOOL`).
-- `details`:
-  - `from`: Sender address (Base58).
-  - `to`: Recipient address (Base58).
-  - `amount`: Value in SUN or tokens (string).
-  - `symbol`: e.g., `USDT` or `TRC20`.
-  - `timestamp`: Creation time (Unix ms).
+- `type`: Event type (see table below).
+- `status`: `PENDING_MEMPOOL`, `MINED`, or `SOLID`.
+- `details`: Type-specific payload including `timestamp` (Unix ms).
+
+| Event `type` | Source | Description |
+| :--- | :--- | :--- |
+| `TRX_TRANSFER` | P2P (`TransferContract`) | Native TRX transfer (`from`, `to`, `amount` in SUN) |
+| `TRC10_TRANSFER` | P2P (`TransferAssetContract`) | Native TRC-10 transfer (`from`, `to`, `asset_name`, `amount`) |
+| `TRC20_TRANSFER` | P2P (`TriggerSmartContract`) | Direct `transfer` (`0xa9059cbb`) and `transferFrom` (`0x23b872dd`) with exact `uint256` decimal `amount` |
+| `SMART_CONTRACT_CALL` | P2P (`TriggerSmartContract`) | Payable smart-contract call with `call_value > 0` or `call_token_value > 0` |
+| `INTERNAL_TRC20_TRANSFER` | `WalletSolidity` (`info.log`) | Finalized TRC-20 `Transfer` event log executed inside any smart contract (DEX, multisend, proxy) |
+| `INTERNAL_TRX_TRANSFER` | `WalletSolidity` (`internal_transactions`) | Finalized internal TRX transfer executed by a smart contract |
+| `INTERNAL_TRC10_TRANSFER` | `WalletSolidity` (`internal_transactions`) | Finalized internal TRC-10 transfer executed by a smart contract |
+| `FREEZE_V1` / `UNFREEZE_V1` / `FREEZE_V2` / `UNFREEZE_V2` / `DELEGATE_RESOURCE` / `UNDELEGATE_RESOURCE` / `WITHDRAW_EXPIRE_UNFREEZE` / `CANCEL_ALL_UNFREEZE_V2` | P2P | Staking & resource delegation contracts |
 
 ### 2. Status Change (`STATUS_CHANGE`)
-Sent when a previously detected transaction reaches a new lifecycle stage.
+Sent when a tracked transaction transitions to a new lifecycle state.
 
 **Fields**:
 - `txid`: Transaction hash.
-- `status`: New status (`SOLID`).
-- `update_type`: Always `STATUS_CHANGE`.
-- `details`: Full transaction metadata (same as `NEW_TRANSACTION`).
-
-> [!IMPORTANT]
-> **Solid Confirmation**: In Tron, a transaction is considered `SOLID` (irreversible) after approximately 20 blocks on the canonical chain. This node uses **Fork Detection** to ensure this status is only emitted when the transaction is 20 blocks deep on the main branch.
+- `type`: Original transaction type.
+- `status`: `MINED`, `SOLID`, `FAILED`, or `ORPHANED`.
+- `update_type`: Always `"STATUS_CHANGE"`.
+- `details`: Transaction metadata.
 
 ## Lifecycle States
 
-| Status | Description |
-| :--- | :--- |
-| `PENDING_MEMPOOL` | Transaction seen in the gossip network but not yet in a block. |
-| `MINED` | Transaction successfully included in a block. |
-| `SOLID` | Transaction reached finality (~20 blocks deep). This is the **terminal state**. |
+| Status | Terminal? | Description |
+| :--- | :---: | :--- |
+| `PENDING_MEMPOOL` | No | Transaction seen in P2P gossip before block inclusion. |
+| `MINED` | No | Transaction included in a block (not yet irreversible). |
+| `SOLID` | **Yes** | Verified via `WalletSolidity` (`block_num <= solidified_num`, `contractRet == SUCCESS` for TRX/TRC-10, `receipt.result == SUCCESS` + `Transfer` log for TRC-20). Safe to credit. |
+| `FAILED` | **Yes** | Included in a finalized block, but execution failed (`REVERT`, `OUT_OF_ENERGY`, or missing `Transfer` log). Do **not** credit. |
+| `ORPHANED` | **Yes** | Block height reached finality in `WalletSolidity`, but the transaction does not exist on the canonical chain (dropped by re-org). Do **not** credit. |
 
-## Fork Detection & Finality
-
-The node maintains a history of block hashes to protect against chain reorganizations. If a block is orphaned before reaching `SOLID` status, the node detects the fork and rolls back its internal state. For more technical details, see [Fork Detection Documentation](fork_detection.md).
-
-## Support for Lite Nodes
-
-This node is optimized for **Lite FullNodes**. It does not require transaction indexing or detailed receipts to monitor finality, making it high-performance and autonomous.
+> [!IMPORTANT]
+> Only credit user balances after receiving `SOLID`. See [Fork Detection & Solidity Finality](fork_detection.md) for the exact verification algorithm.

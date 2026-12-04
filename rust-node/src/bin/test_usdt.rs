@@ -1,8 +1,9 @@
 use api::node_api_client::NodeApiClient;
-use api::SubscriptionAction;
 use api::subscription_action::Action;
+use api::SubscriptionAction;
 use tokio_stream::StreamExt;
 
+#[allow(clippy::all)]
 pub mod api {
     tonic::include_proto!("api");
 }
@@ -17,17 +18,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Create a stream to send actions to the server
     let (tx, rx) = tokio::sync::mpsc::channel(1);
-    
+
     // Initial action: Subscribe to USDT
     tx.send(SubscriptionAction {
         action: Action::Add as i32,
         addresses: vec![usdt_addr.to_string()],
-    }).await?;
+    })
+    .await?;
 
     println!("Subscribed to USDT: {}", usdt_addr);
     println!("Waiting for transaction events...");
 
-    let mut stream = client.subscribe(tokio_stream::wrappers::ReceiverStream::new(rx)).await?.into_inner();
+    let mut stream = client
+        .subscribe(tokio_stream::wrappers::ReceiverStream::new(rx))
+        .await?
+        .into_inner();
 
     while let Some(event) = stream.next().await {
         match event {

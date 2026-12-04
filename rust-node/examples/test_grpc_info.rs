@@ -6,11 +6,8 @@ use tokio::time::{timeout, Duration};
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let txid_hex = "a9b3803f139c7e57a70559f70aa8cf746af9e4faa7ef74662257be0f9cdcc582";
     let tx_hash = hex::decode(txid_hex)?;
-    
-    let nodes = vec![
-        "tron.coinductor.io:50051",
-        "grpc.trongrid.io:50051"
-    ];
+
+    let nodes = vec!["tron.coinductor.io:50051", "grpc.trongrid.io:50051"];
 
     for node in nodes {
         println!("\n=== Testing Node: {} ===", node);
@@ -22,8 +19,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
 
-        let req = BytesMessage { value: tx_hash.clone() };
-        let result = timeout(Duration::from_secs(5), client.get_transaction_info_by_id(req)).await;
+        let req = BytesMessage {
+            value: tx_hash.clone(),
+        };
+        let result = timeout(
+            Duration::from_secs(5),
+            client.get_transaction_info_by_id(req),
+        )
+        .await;
 
         match result {
             Ok(Ok(resp)) => {

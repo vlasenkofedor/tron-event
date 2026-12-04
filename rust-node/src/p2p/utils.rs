@@ -1,16 +1,16 @@
 use tracing::warn;
 
-
-
 pub fn ip_to_bytes(ip: &str) -> Vec<u8> {
     // TRON P2P strictly expects IP as an ASCII STRING, not raw 4 bytes.
     ip.as_bytes().to_vec()
 }
 
 pub fn bytes_to_base58(addr: &[u8]) -> String {
-    if addr.is_empty() { return String::new(); }
-    
-    // TRON addresses normally start with 0x41 (Mainnet). 
+    if addr.is_empty() {
+        return String::new();
+    }
+
+    // TRON addresses normally start with 0x41 (Mainnet).
     let mut with_prefix = if addr.len() == 20 {
         let mut p = vec![0x41u8];
         p.extend_from_slice(addr);
@@ -29,21 +29,27 @@ pub fn bytes_to_base58(addr: &[u8]) -> String {
 
     // Ensure it starts with 0x41 if it's 21 bytes
     if with_prefix.len() == 21 && with_prefix[0] != 0x41 {
-        warn!("[UTILS] Address does not start with 0x41: {}", hex::encode(&with_prefix));
+        warn!(
+            "[UTILS] Address does not start with 0x41: {}",
+            hex::encode(&with_prefix)
+        );
     }
 
     // Double SHA256 for checksum
     use sha2::{Digest, Sha256};
     let h1 = Sha256::digest(&with_prefix);
-    let h2 = Sha256::digest(&h1);
+    let h2 = Sha256::digest(h1);
     with_prefix.extend_from_slice(&h2[0..4]);
 
     bs58::encode(with_prefix).into_string()
 }
 
-pub fn compute_block_id(number: i64, raw: &crate::protocol::protocol::block_header::Raw) -> Vec<u8> {
-    use sha2::{Digest, Sha256};
+pub fn compute_block_id(
+    number: i64,
+    raw: &crate::protocol::protocol::block_header::Raw,
+) -> Vec<u8> {
     use prost::Message;
+    use sha2::{Digest, Sha256};
     let mut buf = Vec::new();
     raw.encode(&mut buf).unwrap();
     let mut hasher = Sha256::new();
@@ -56,8 +62,8 @@ pub fn compute_block_id(number: i64, raw: &crate::protocol::protocol::block_head
 }
 
 pub fn protocol_transaction_id(tx: &crate::protocol::protocol::Transaction) -> Vec<u8> {
-    use sha2::{Digest, Sha256};
     use prost::Message;
+    use sha2::{Digest, Sha256};
     if let Some(raw) = &tx.raw_data {
         let mut buf = Vec::new();
         raw.encode(&mut buf).unwrap();

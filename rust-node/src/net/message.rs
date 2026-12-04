@@ -116,8 +116,14 @@ impl P2pMessage {
             P2pMessage::Libp2pPong(m) => m.encode(buf),
             P2pMessage::TronHello(m) => m.encode(buf),
             P2pMessage::TronDisconnect(m) => m.encode(buf),
-            P2pMessage::TronPing(d) => { buf.put_slice(d); Ok(()) }
-            P2pMessage::TronPong(d) => { buf.put_slice(d); Ok(()) }
+            P2pMessage::TronPing(d) => {
+                buf.put_slice(d);
+                Ok(())
+            }
+            P2pMessage::TronPong(d) => {
+                buf.put_slice(d);
+                Ok(())
+            }
             P2pMessage::TronInventory(m) => m.encode(buf),
             P2pMessage::TronFetchInvData(m) => m.encode(buf),
             P2pMessage::TronSyncBlockChain(m) => m.encode(buf),
@@ -127,31 +133,66 @@ impl P2pMessage {
             P2pMessage::TronTrxs(m) => m.encode(buf),
             P2pMessage::TronBlockInventory(m) => m.encode(buf),
             P2pMessage::TronTrxsInventory(m) => m.encode(buf),
-            P2pMessage::Unknown(_, data) => { buf.put_slice(data); Ok(()) }
+            P2pMessage::Unknown(_, data) => {
+                buf.put_slice(data);
+                Ok(())
+            }
         }
     }
 
     pub fn decode(type_id: u8, data: &[u8]) -> Self {
         match type_id {
-            MSG_LIBP2P_HELLO => protocol::p2p::HelloMessage::decode(data).map(P2pMessage::Libp2pHello).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
-            MSG_LIBP2P_STATUS => protocol::p2p::StatusMessage::decode(data).map(P2pMessage::Libp2pStatus).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
-            MSG_LIBP2P_DISCONNECT => protocol::p2p::P2pDisconnectMessage::decode(data).map(P2pMessage::Libp2pDisconnect).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
-            MSG_LIBP2P_PING => protocol::p2p::KeepAliveMessage::decode(data).map(P2pMessage::Libp2pPing).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
-            MSG_LIBP2P_PONG => protocol::p2p::KeepAliveMessage::decode(data).map(P2pMessage::Libp2pPong).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
-            MSG_TRON_HELLO => protocol::protocol::HelloMessage::decode(data).map(P2pMessage::TronHello).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
-            MSG_TRON_DISCONNECT => protocol::protocol::DisconnectMessage::decode(data).map(P2pMessage::TronDisconnect).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_LIBP2P_HELLO => protocol::p2p::HelloMessage::decode(data)
+                .map(P2pMessage::Libp2pHello)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_LIBP2P_STATUS => protocol::p2p::StatusMessage::decode(data)
+                .map(P2pMessage::Libp2pStatus)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_LIBP2P_DISCONNECT => protocol::p2p::P2pDisconnectMessage::decode(data)
+                .map(P2pMessage::Libp2pDisconnect)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_LIBP2P_PING => protocol::p2p::KeepAliveMessage::decode(data)
+                .map(P2pMessage::Libp2pPing)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_LIBP2P_PONG => protocol::p2p::KeepAliveMessage::decode(data)
+                .map(P2pMessage::Libp2pPong)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_TRON_HELLO => protocol::protocol::HelloMessage::decode(data)
+                .map(P2pMessage::TronHello)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_TRON_DISCONNECT => protocol::protocol::DisconnectMessage::decode(data)
+                .map(P2pMessage::TronDisconnect)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
 
             MSG_TRON_PING => P2pMessage::TronPing(data.to_vec()),
             MSG_TRON_PONG => P2pMessage::TronPong(data.to_vec()),
-            MSG_INVENTORY => protocol::protocol::Inventory::decode(data).map(P2pMessage::TronInventory).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
-            MSG_FETCH_INV_DATA => protocol::protocol::Inventory::decode(data).map(P2pMessage::TronFetchInvData).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
-            MSG_SYNC_BLOCK_CHAIN => protocol::protocol::BlockInventory::decode(data).map(P2pMessage::TronSyncBlockChain).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
-            MSG_BLOCK_CHAIN_INVENTORY => protocol::protocol::ChainInventory::decode(data).map(P2pMessage::TronBlockChainInventory).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
-            MSG_TRX => protocol::protocol::Transaction::decode(data).map(P2pMessage::TronTrx).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
-            MSG_BLOCK => protocol::protocol::Block::decode(data).map(P2pMessage::TronBlock).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
-            MSG_TRXS => protocol::protocol::Transactions::decode(data).map(P2pMessage::TronTrxs).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
-            MSG_BLOCK_INVENTORY => protocol::protocol::BlockInventory::decode(data).map(P2pMessage::TronBlockInventory).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
-            MSG_TRX_INVENTORY => protocol::protocol::BlockInventory::decode(data).map(P2pMessage::TronTrxsInventory).unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_INVENTORY => protocol::protocol::Inventory::decode(data)
+                .map(P2pMessage::TronInventory)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_FETCH_INV_DATA => protocol::protocol::Inventory::decode(data)
+                .map(P2pMessage::TronFetchInvData)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_SYNC_BLOCK_CHAIN => protocol::protocol::BlockInventory::decode(data)
+                .map(P2pMessage::TronSyncBlockChain)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_BLOCK_CHAIN_INVENTORY => protocol::protocol::ChainInventory::decode(data)
+                .map(P2pMessage::TronBlockChainInventory)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_TRX => protocol::protocol::Transaction::decode(data)
+                .map(P2pMessage::TronTrx)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_BLOCK => protocol::protocol::Block::decode(data)
+                .map(P2pMessage::TronBlock)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_TRXS => protocol::protocol::Transactions::decode(data)
+                .map(P2pMessage::TronTrxs)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_BLOCK_INVENTORY => protocol::protocol::BlockInventory::decode(data)
+                .map(P2pMessage::TronBlockInventory)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
+            MSG_TRX_INVENTORY => protocol::protocol::BlockInventory::decode(data)
+                .map(P2pMessage::TronTrxsInventory)
+                .unwrap_or(P2pMessage::Unknown(type_id, data.to_vec())),
             _ => P2pMessage::Unknown(type_id, data.to_vec()),
         }
     }

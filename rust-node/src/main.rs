@@ -1,5 +1,5 @@
-use rust_node::{config, logging, state, p2p, api};
 use config::Config;
+use rust_node::{api, config, logging, p2p, state};
 use state::NodeState;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -49,7 +49,8 @@ async fn main() {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(600)); // Every 10 mins
         loop {
             interval.tick().await;
-            state_cleanup.prune_tracked_txs(std::time::Duration::from_secs(3600)); // Remove older than 1h
+            state_cleanup.prune_tracked_txs(std::time::Duration::from_secs(3600));
+            // Remove older than 1h
         }
     });
 
@@ -79,18 +80,20 @@ async fn main() {
                     match p2p::connect_to_node(&worker_cfg, &peer_addr, state_peer).await {
                         Ok(_) => debug!("Session with {} ended cleanly", peer_addr),
                         Err(e) => {
-                            if !e.to_string().contains("Already connected") && !e.to_string().contains("timed out") {
+                            if !e.to_string().contains("Already connected")
+                                && !e.to_string().contains("timed out")
+                            {
                                 error!("Connection to {} error: {}", peer_addr, e);
                             }
                         }
                     }
                     drop(permit);
                 });
-                
+
                 // Stagger to avoid rate-limiting/IP bans
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
-            
+
             info!("Finished cycling through all seed nodes. Waiting before next rotation...");
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }

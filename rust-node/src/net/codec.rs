@@ -24,9 +24,10 @@ impl TronCodec {
         // 1. Read frame length
         let frame_len = Self::read_varint(reader).await?;
         if frame_len == 0 || frame_len > 10 * 1024 * 1024 {
-            return Err(crate::error::NodeError::Network(
-                format!("Invalid frame length: {}", frame_len),
-            ));
+            return Err(crate::error::NodeError::Network(format!(
+                "Invalid frame length: {}",
+                frame_len
+            )));
         }
 
         // 2. Read frame bytes
@@ -43,21 +44,27 @@ impl TronCodec {
             let payload = &frame[1..];
             tracing::info!(
                 "[{}] IN: type_id=0x{:02x}, payload_len={}, format=libp2p_raw",
-                peer_addr, type_id, payload.len()
+                peer_addr,
+                type_id,
+                payload.len()
             );
             return Ok(P2pMessage::decode(type_id, payload));
         }
 
         // 3b. Tron messages: EndpointMessage wrapper
-        let (compress_type, inner_data) = Self::parse_endpoint_message(&frame)
-            .unwrap_or((0, frame.clone()));
+        let (compress_type, inner_data) =
+            Self::parse_endpoint_message(&frame).unwrap_or((0, frame.clone()));
 
         // 4. Decompress if needed
         let decoded = if compress_type == 1 {
             match snap::raw::Decoder::new().decompress_vec(&inner_data) {
                 Ok(d) => d,
                 Err(e) => {
-                    tracing::warn!("[{}] Snappy decompress failed: {} — using raw", peer_addr, e);
+                    tracing::warn!(
+                        "[{}] Snappy decompress failed: {} — using raw",
+                        peer_addr,
+                        e
+                    );
                     inner_data
                 }
             }
@@ -66,7 +73,9 @@ impl TronCodec {
         };
 
         if decoded.is_empty() {
-            return Err(crate::error::NodeError::Network("Empty inner data".to_string()));
+            return Err(crate::error::NodeError::Network(
+                "Empty inner data".to_string(),
+            ));
         }
 
         let type_id = decoded[0];
@@ -74,7 +83,10 @@ impl TronCodec {
 
         tracing::info!(
             "[{}] IN: type_id=0x{:02x}, payload_len={}, compress={}",
-            peer_addr, type_id, payload.len(), compress_type
+            peer_addr,
+            type_id,
+            payload.len(),
+            compress_type
         );
 
         Ok(P2pMessage::decode(type_id, payload))
@@ -90,32 +102,50 @@ impl TronCodec {
         while pos < buf.len() {
             let (tag, new_pos) = Self::parse_varint(buf, pos);
             pos = new_pos;
-            if pos > buf.len() { break; }
+            if pos > buf.len() {
+                break;
+            }
 
             let field_num = tag >> 3;
             let wire_type = tag & 0x07;
 
             match wire_type {
-                0 => { // varint
+                0 => {
+                    // varint
                     let (val, new_pos) = Self::parse_varint(buf, pos);
                     pos = new_pos;
-                    if field_num == 1 { compress_type = val; }
+                    if field_num == 1 {
+                        compress_type = val;
+                    }
                 }
-                2 => { // length-delimited
+                2 => {
+                    // length-delimited
                     let (len, new_pos) = Self::parse_varint(buf, pos);
                     pos = new_pos;
                     let end = pos + len as usize;
-                    if end > buf.len() { break; }
-                    if field_num == 2 { data = buf[pos..end].to_vec(); }
+                    if end > buf.len() {
+                        break;
+                    }
+                    if field_num == 2 {
+                        data = buf[pos..end].to_vec();
+                    }
                     pos = end;
                 }
-                1 => { pos += 8; } // 64-bit
-                5 => { pos += 4; } // 32-bit
+                1 => {
+                    pos += 8;
+                } // 64-bit
+                5 => {
+                    pos += 4;
+                } // 32-bit
                 _ => break,
             }
         }
 
-        if data.is_empty() { None } else { Some((compress_type, data)) }
+        if data.is_empty() {
+            None
+        } else {
+            Some((compress_type, data))
+        }
     }
 
     /// Write a single P2P message to the wire.
@@ -154,7 +184,9 @@ impl TronCodec {
             let (compress_field, payload) = if compressed {
                 let comp = snap::raw::Encoder::new()
                     .compress_vec(&inner)
-                    .map_err(|e| crate::error::NodeError::Unknown(format!("Snappy error: {}", e)))?;
+                    .map_err(|e| {
+                        crate::error::NodeError::Unknown(format!("Snappy error: {}", e))
+                    })?;
                 // compress_type field: tag=0x08 (field1,varint), value=0x01 (snappy)
                 (vec![0x08u8, 0x01u8], comp)
             } else {
@@ -182,9 +214,13 @@ impl TronCodec {
         loop {
             let mut byte = (value & 0x7F) as u8;
             value >>= 7;
-            if value > 0 { byte |= 0x80; }
+            if value > 0 {
+                byte |= 0x80;
+            }
             buf.put_u8(byte);
-            if value == 0 { break; }
+            if value == 0 {
+                break;
+            }
         }
     }
 
@@ -197,14 +233,19 @@ impl TronCodec {
         loop {
             let byte = reader.read_u8().await.map_err(|e| {
                 crate::error::NodeError::Network(format!(
-                    "Length read error (varint): {} — trying next node...", e
+                    "Length read error (varint): {} — trying next node...",
+                    e
                 ))
             })?;
             value |= ((byte & 0x7F) as u64) << shift;
-            if (byte & 0x80) == 0 { break; }
+            if (byte & 0x80) == 0 {
+                break;
+            }
             shift += 7;
             if shift > 63 {
-                return Err(crate::error::NodeError::Network("Varint overflow".to_string()));
+                return Err(crate::error::NodeError::Network(
+                    "Varint overflow".to_string(),
+                ));
             }
         }
         Ok(value)
@@ -214,9 +255,12 @@ impl TronCodec {
         let mut value: u64 = 0;
         let mut shift = 0u32;
         while pos < data.len() {
-            let byte = data[pos]; pos += 1;
+            let byte = data[pos];
+            pos += 1;
             value |= ((byte & 0x7F) as u64) << shift;
-            if (byte & 0x80) == 0 { break; }
+            if (byte & 0x80) == 0 {
+                break;
+            }
             shift += 7;
         }
         (value, pos)
@@ -229,9 +273,13 @@ impl TronCodec {
         loop {
             let mut byte = (value & 0x7F) as u8;
             value >>= 7;
-            if value > 0 { byte |= 0x80; }
+            if value > 0 {
+                byte |= 0x80;
+            }
             writer.write_all(&[byte]).await?;
-            if value == 0 { break; }
+            if value == 0 {
+                break;
+            }
         }
         Ok(())
     }
